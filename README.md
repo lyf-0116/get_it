@@ -126,6 +126,9 @@ Choose the lifetime that fits your needs:
 - **Unregistering** — Remove registrations with `unregister()`, optionally disposing the instance. By default `unregister()` throws if nothing matching is registered (usually a sign that you dispose once too often); set `getIt.skipUnregisterIfNotRegistered = true` to silently ignore a missing registration instead.
   [Read more →](https://flutter-it.dev/documentation/get_it/object_registration#unregistering-services)
 
+- **Idempotent registration & hot reload** — Initialization code can run more than once during a hot reload while the `GetIt` singleton (and its registry) survives. Registering the same type/name again throws by default and, if the failure aborts the rest of the setup, leaves the registry half populated. For asynchronous singletons use `registerSingletonAsyncIfAbsent()`, which keeps an existing registration and returns its ready Future instead of throwing or replacing it. For synchronous singletons use `registerSingletonIfAbsent()`. If you intentionally want to replace a registration, set `allowReassignment = true`: the previous registration is now disposed and detached first, so its `dispose` callback still runs and the old instance can be collected.
+  See also [Async objects →](https://flutter-it.dev/documentation/get_it/async_objects)
+
 ### Testing Support
 
 get_it makes testing a breeze:

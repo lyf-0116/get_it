@@ -560,6 +560,26 @@ abstract class GetIt {
     void Function(T instance)? onCreated,
   });
 
+  /// Idempotent variant of [registerSingletonAsync] that is safe to call more
+  /// than once with the same [T]/[instanceName], which makes it suitable for
+  /// initialization code that re-runs on a hot reload.
+  ///
+  /// If a matching registration already exists it is kept untouched and its
+  /// ready Future is returned, so re-entering the setup neither throws a
+  /// "already registered" error nor replaces a live singleton. If no
+  /// registration exists, [factoryFunc] is registered exactly like
+  /// [registerSingletonAsync] and its completion Future is returned. Awaiting
+  /// the returned Future guarantees that the resolved instance has finished
+  /// its asynchronous initialization.
+  Future<T> registerSingletonAsyncIfAbsent<T extends Object>(
+    FactoryFuncAsync<T> factoryFunc, {
+    String? instanceName,
+    Iterable<Type>? dependsOn,
+    bool? signalsReady,
+    DisposingFunc<T>? dispose,
+    void Function(T instance)? onCreated,
+  });
+
   /// registers a type as Singleton by passing a factory function that will be called
   /// on the first call of [get] on that type
   /// [T] type to register

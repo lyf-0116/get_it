@@ -455,7 +455,9 @@ class _ObjectRegistration<T extends Object, P1, P2>
               if (!shouldSignalReady) {
                 /// only complete automatically if the registration wasn't marked with
                 /// [signalsReady==true]
-                _readyCompleter.complete();
+                if (!_readyCompleter.isCompleted) {
+                  _readyCompleter.complete();
+                }
                 objectsWaiting.clear();
               }
               if (useWeakReference) {
@@ -482,6 +484,16 @@ class _ObjectRegistration<T extends Object, P1, P2>
                 objectThatWouldbeShadowed.onGetShadowed(instance!);
               }
               return newInstance;
+            }, onError: (Object error, StackTrace stackTrace) {
+              /// A failed creation must not poison the registration forever.
+              /// Drop the failed [pendingResult] (and reset the ready
+              /// completer) so the next [getObjectAsync] call re-invokes the
+              /// factory instead of replaying the old failed Future.
+              pendingResult = null;
+              if (!shouldSignalReady && _readyCompleter.isCompleted) {
+                _readyCompleter = Completer();
+              }
+              Error.throwWithStackTrace(error, stackTrace);
             });
             // ignore: unawaited_return_in_try_block
             return pendingResult! as Future<R>;
@@ -1444,6 +1456,42 @@ class _GetItImplementation implements GetIt {
     );
   }
 
+  @override
+  Future<T> registerSingletonAsyncIfAbsent<T extends Object>(
+    FactoryFuncAsync<T> factoryFunc, {
+    String? instanceName,
+    Iterable<Type>? dependsOn,
+    bool? signalsReady,
+    DisposingFunc<T>? dispose,
+    void Function(T instance)? onCreated,
+  }) async {
+    final existing = _findFirstRegistrationByNameAndTypeOrNull<T>(instanceName);
+    if (existing != null) {
+      // Re-entrant registration (e.g. hot reload): keep the existing object
+      // and simply wait until it is ready instead of throwing or replacing it.
+      if (existing.isReady && existing.instance != null) {
+        return existing.instance!;
+      }
+      if (existing.pendingResult != null || existing.isAsync) {
+        return await existing.getObjectAsync<T>(null, null);
+      }
+      // A registration with dependsOn/signalsReady may not have a
+      // pendingResult yet; wait on its ready completer and then read it.
+      await existing._readyCompleter.future;
+      return existing.instance!;
+    }
+
+    registerSingletonAsync<T>(
+      factoryFunc,
+      instanceName: instanceName,
+      dependsOn: dependsOn,
+      signalsReady: signalsReady,
+      dispose: dispose,
+      onCreated: onCreated,
+    );
+    return await getAsync<T>(instanceName: instanceName);
+  }
+
   /// registers a type as Singleton by passing an async factory function that will be called
   /// on the first call of [getAsync] on that type
   /// This is a rather esoteric requirement so you should seldom have the need to use it.
@@ -2058,6 +2106,39 @@ class _GetItImplementation implements GetIt {
   @override
   String? get currentScopeName => _currentScope.name;
 
+  /// Detaches [registration] from the scope it lives in and runs its dispose
+  /// logic. Used when a registration is overwritten through
+  /// [allowReassignment] so that the replaced instance is not silently kept
+  /// alive. The map removal is synchronous; an asynchronous [Disposable] is
+  /// started fire-and-forget, matching the semantics of [unregister].
+  void _disposeAndDetachRegistration(_ObjectRegistration registration) {
+    final typeRegistration = registration.registeredIn;
+
+    if (registration.isNamedRegistration) {
+      typeRegistration.namedRegistrations.remove(registration.instanceName);
+    } else {
+      typeRegistration.registrations.remove(registration);
+    }
+    if (typeRegistration.isEmpty) {
+      registration.registrationScope.typeRegistrations
+          .remove(registration.registeredWithType);
+    }
+
+    // Make sure nobody can await a ready signal of a registration that is
+    // about to be replaced.
+    if (!registration.isReady) {
+      registration._readyCompleter.complete();
+    }
+
+    if (registration.instance != null) {
+      final disposeResult = registration.dispose();
+      if (disposeResult is Future) {
+        // Fire-and-forget: registration APIs stay synchronous.
+        unawaited(disposeResult);
+      }
+    }
+  }
+
   void _register<T extends Object, P1, P2>({
     required ObjectRegistrationType type,
     FactoryFunc<T>? factoryFunc,
@@ -2092,6 +2173,7 @@ class _GetItImplementation implements GetIt {
     );
 
     final existingTypeRegistration = registrationScope.typeRegistrations[T];
+    _ObjectRegistration? registrationToReplace;
     // if we already have a registration for this type we have to check if its a valid re-registration
     if (existingTypeRegistration != null) {
       if (instanceName != null) {
@@ -2113,6 +2195,17 @@ class _GetItImplementation implements GetIt {
                 .containsKey(instanceName)) {
           return;
         }
+
+        /// With [allowReassignment] the existing named registration is going
+        /// to be overwritten below. It has to be removed and disposed first,
+        /// otherwise the old instance would be silently replaced while still
+        /// being kept alive (its dispose callback would never run).
+        if (allowReassignment &&
+            existingTypeRegistration.namedRegistrations
+                .containsKey(instanceName)) {
+          registrationToReplace =
+              existingTypeRegistration.namedRegistrations[instanceName];
+        }
       } else {
         if (existingTypeRegistration.registrations.isNotEmpty) {
           throwIfNot(
@@ -2126,8 +2219,22 @@ class _GetItImplementation implements GetIt {
           if (skipDoubleRegistration && !allowReassignment) {
             return;
           }
+
+          /// With [allowReassignment] the current registration is going to be
+          /// overwritten below. Dispose and detach it first so the replaced
+          /// singleton does not leak and its lifecycle callback still runs.
+          if (allowReassignment &&
+              !allowRegisterMultipleImplementationsOfoneType &&
+              existingTypeRegistration.registrations.isNotEmpty) {
+            registrationToReplace =
+                existingTypeRegistration.registrations.first;
+          }
         }
       }
+    }
+
+    if (registrationToReplace != null) {
+      _disposeAndDetachRegistration(registrationToReplace);
     }
 
     if (instance != null) {

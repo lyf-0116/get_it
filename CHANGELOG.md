@@ -1,3 +1,9 @@
+## [Unreleased]
+
+* Fixed: overwriting a registration with `allowReassignment = true` now disposes and detaches the previous registration first. Previously the replaced singleton/factory was silently dropped without running its `dispose` callback, which could keep the old instance alive and made "same name resolves to different objects" failures hard to reason about. Applies to constant, lazy, async and named registrations.
+* Fixed: a failed asynchronous lazy singleton (`registerLazySingletonAsync`) no longer stays permanently poisoned. After a failed creation the stored `pendingResult` is cleared so the next `getAsync()`/`isReady()` re-invokes the factory instead of replaying the failed Future forever.
+* Added `registerSingletonAsyncIfAbsent()`: an idempotent async registration that is safe to call repeatedly (including on hot reload). Re-entrant calls keep the existing registration and return its ready Future instead of throwing an "already registered" error or replacing a live singleton.
+
 ## [9.3.0] - 2026-09-19
 
 ## [9.3.0] - 2026-09-19
